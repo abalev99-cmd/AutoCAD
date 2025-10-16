@@ -1,0 +1,79 @@
+# === КОНФИГУРАЦИЯ ===
+$watchPath = "\\Proektanti"
+$logFile = "\\Proektanti\shared proekti\PROEKTI 13.09.2018\AutoCAD_Logs\dwg_log.csv"
+$inactivityTimeout = 300  # 5 минути
+
+# === ИНИЦИАЛИЗАЦИЯ НА ЛОГ ФАЙЛ ===
+if (-not (Test-Path $logFile)) {
+    "Computer,FileName,Folder,OpenedAt,ClosedAt,Duration(s)" | Out-File -FilePath $logFile -Encoding UTF8
+}
+
+# === СЛЕДЕНЕ НА DWG ФАЙЛОВЕ ===
+$dwgTracking = @{}
+
+function Start-DWGWatcher {
+    $fsw = New-Object System.IO.FileSystemWatcher
+    $fsw.Path = $watchPath
+    $fsw.Filter = "*.dwg"
+    $fsw.IncludeSubdirectories = $true
+    $fsw.EnableRaisingEvents = $true
+
+    Register-ObjectEvent -InputObject $fsw -EventName Changed -SourceIdentifier DWGChanged -Action {
+        try {
+            $filePath = $Event.SourceEventArgs.FullPath
+            $computer = $env:COMPUTERNAME
+            $fileName = [System.IO.Path]::GetFileName($filePath)
+            $folder = [System.IO.Path]::GetDirectoryName($filePath)
+
+            if (-not (Test-Path $filePath)) { return }
+
+            $size = (Get-Item $filePath).Length
+            $now = Get-Date
+
+            if (-not $dwgTracking.ContainsKey($filePath)) {
+                $dwgTracking[$filePath] = @{
+                    OpenedAt = $now
+                    LastModified = $now
+                    Size = $size
+                    Computer = $computer
+                    FileName = $fileName
+                    Folder = $folder
+                }
+            }
+            else {
+                if ($dwgTracking[$filePath].Size -ne $size) {
+                    $dwgTracking[$filePath].LastModified = $now
+                    $dwgTracking[$filePath].Size = $size
+                }
+            }
+        }
+        catch {
+            Write-Host "Грешка при следене на файл: $_"
+        }
+    }
+
+    while ($true) {
+        $now = Get-Date
+        $toRemove = @()
+
+        foreach ($entry in $dwgTracking.GetEnumerator()) {
+            $lastMod = $entry.Value.LastModified
+            $openedAt = $entry.Value.OpenedAt
+            $duration = ($lastMod - $openedAt).TotalSeconds
+
+            if (($now - $lastMod).TotalSeconds -gt $inactivityTimeout) {
+                $line = "$($entry.Value.Computer),$($entry.Value.FileName),$($entry.Value.Folder),$openedAt,$lastMod,$([math]::Round($duration))"
+                Add-Content -Path $logFile -Value $line
+                $toRemove += $entry.Key
+            }
+        }
+
+        foreach ($key in $toRemove) {
+            $dwgTracking.Remove($key)
+        }
+
+        Start-Sleep -Seconds 60
+    }
+}
+
+Start-DWGWatcher
